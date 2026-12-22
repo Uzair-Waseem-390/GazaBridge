@@ -2,6 +2,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 import os
+import sys
 import urllib.parse
 
 
@@ -66,6 +67,8 @@ MIDDLEWARE = [
     "whitenoise.middleware.WhiteNoiseMiddleware",   # <-- by me
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',          # ← must be before CommonMiddleware
+    # After CORS so 429 responses carry CORS headers. It reads the JWT itself,
+    # so it does not depend on Session/Authentication middleware ordering.
     'backend.middleware.GlobalRateLimitMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -214,6 +217,7 @@ RATE_LIMIT_REDIS = {
     "PORT": _redis_parsed.port or 6379,
     "PASSWORD": _redis_parsed.password or None,
     "DB": REDIS_RATE_LIMIT_DB,
+    "SSL": _redis_parsed.scheme == "rediss",
     # How long (seconds) to wait when connecting to Redis.
     # Keep this low so a Redis outage doesn't stall your requests.
     "SOCKET_CONNECT_TIMEOUT": 1,
@@ -226,6 +230,14 @@ RATE_LIMIT_REDIS = {
 # LIMIT  — max requests allowed inside the sliding window
 # WINDOW — window size in seconds
  
+# Set RATE_LIMIT_ENABLED=false to turn the limiter off. It is also off while
+# running `manage.py test`, so the suite is not throttled; the limiter has its
+# own tests (backend/test_rate_limit.py) that switch it on explicitly.
+RATE_LIMIT_ENABLED = (
+    os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+    and "test" not in sys.argv
+)
+
 RATE_LIMIT = {
     "AUTHENTICATED": {
         "LIMIT": 100,

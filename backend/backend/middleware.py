@@ -61,8 +61,8 @@ class SlidingWindowCounter:
         curr_key = f"{key}:{current_slot}"
         prev_key = f"{key}:{current_slot - 1}"
 
-        pipe = self.redis.pipeline()
         try:
+            pipe = self.redis.pipeline()
             # Increment current bucket atomically, then fetch previous bucket.
             pipe.incr(curr_key)
             pipe.expire(curr_key, self.window * 2)  # TTL covers two windows
@@ -92,7 +92,9 @@ def _get_redis_client():
     return redis.Redis(
         host=cfg["HOST"],
         port=cfg["PORT"],
+        password=cfg.get("PASSWORD"),
         db=cfg["DB"],
+        ssl=cfg.get("SSL", False),
         socket_connect_timeout=cfg.get("SOCKET_CONNECT_TIMEOUT", 1),
         socket_timeout=cfg.get("SOCKET_TIMEOUT", 1),
         decode_responses=True,
@@ -119,18 +121,41 @@ def _get_client_ip(request) -> str:
     return remote_addr
 
 
-def _build_rate_limit_key(request) -> str:
+def _get_jwt_user_id(request):
+    """
+    Return the user id from a valid Bearer access token, or None.
+
+    DRF authenticates JWTs inside the view, which runs after middleware, so
+    request.user is still anonymous here. We validate the token ourselves with
+    the same class DRF uses (signature, expiry and logout blacklist) and read
+    the user id claim. No database query is needed.
+    """
+    try:
+        from auth_app.backends import BlacklistAwareJWTAuthentication
+        from rest_framework_simplejwt.settings import api_settings
+
+        auth = BlacklistAwareJWTAuthentication()
+        raw_token = auth.get_raw_token(auth.get_header(request))
+        if raw_token is None:
+            return None
+        validated = auth.get_validated_token(raw_token)
+        return validated.get(api_settings.USER_ID_CLAIM)
+    except Exception:
+        # Invalid, expired or revoked token: treat the client as anonymous.
+        return None
+
+
+def _build_rate_limit_key(request, user_id=None) -> str:
     """
     Build a namespaced Redis key scoped to the client's identity.
 
     Authenticated requests are keyed by user ID (stable, hard to spoof).
     Anonymous requests are keyed by IP address.
     """
-    if hasattr(request, "user") and request.user.is_authenticated:
-        return f"rl:user:{request.user.id}"
+    if user_id is not None:
+        return f"rl:user:{user_id}"
 
-    ip = _get_client_ip(request)
-    return f"rl:ip:{ip}"
+    return f"rl:ip:{_get_client_ip(request)}"
 
 
 class GlobalRateLimitMiddleware:
@@ -163,23 +188,29 @@ class GlobalRateLimitMiddleware:
             self._redis_client = _get_redis_client()
         return self._redis_client
 
-    def _get_counter(self, request) -> SlidingWindowCounter:
-        """Return a SlidingWindowCounter configured for this request's user type."""
+    def _get_counter(self, is_authenticated: bool) -> SlidingWindowCounter:
+        """Return a SlidingWindowCounter configured for this client's tier."""
         cfg = settings.RATE_LIMIT
-        if hasattr(request, "user") and request.user.is_authenticated:
+        if is_authenticated:
             tier = cfg["AUTHENTICATED"]
         else:
             tier = cfg["ANONYMOUS"]
         return SlidingWindowCounter(self.redis_client, tier["LIMIT"], tier["WINDOW"])
 
     def __call__(self, request):
+        if not getattr(settings, "RATE_LIMIT_ENABLED", True) or request.method == "OPTIONS":
+            return self.get_response(request)
+
         try:
-            counter = self._get_counter(request)
-            key = _build_rate_limit_key(request)
+            user_id = _get_jwt_user_id(request)
+            counter = self._get_counter(user_id is not None)
+            key = _build_rate_limit_key(request, user_id)
             allowed, _ = counter.is_allowed(key)
 
             if not allowed:
-                return JsonResponse({"detail": "Too many requests."}, status=429)
+                response = JsonResponse({"detail": "Too many requests."}, status=429)
+                response["Retry-After"] = str(counter.window)
+                return response
 
         except Exception:
             # Never let rate limiting crash the application.

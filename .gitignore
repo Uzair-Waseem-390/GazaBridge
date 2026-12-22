@@ -214,3 +214,6 @@ sketch
 *.env.local
 *.env.dev
 *.env.dev
+# Local Redis dump (runtime data, never commit)
+dump.rdb
+*.rdb

@@ -66,7 +66,7 @@ MIDDLEWARE = [
     "whitenoise.middleware.WhiteNoiseMiddleware",   # <-- by me
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',          # ← must be before CommonMiddleware
-    # 'backend.middleware.GlobalRateLimitMiddleware',
+    'backend.middleware.GlobalRateLimitMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -197,16 +197,23 @@ SIMPLE_JWT = {
 }
 
 
-# DB 0 — Celery broker & results
-# DB 1 — Default / general use for django caches 
-# DB 2 — Rate limiting  ← only this one is used by GlobalRateLimitMiddleware
+# Redis logical databases. Each workload has its own setting so it can be moved
+# to its own DB index (0, 1, 2) where the provider supports several DBs.
+# Defaults are all 0 so managed Redis plans limited to DB 0 keep working;
+# workloads stay separated by key prefix (django_cache:*, auth:*, rl:*).
+#   REDIS_BROKER_DB      Celery broker/results + Channels layer
+#   REDIS_CACHE_DB       Django cache (API cache, auth tokens/blacklist)
+#   REDIS_RATE_LIMIT_DB  GlobalRateLimitMiddleware counters
+REDIS_BROKER_DB     = int(os.getenv("REDIS_BROKER_DB", 0))
+REDIS_CACHE_DB      = int(os.getenv("REDIS_CACHE_DB", 0))
+REDIS_RATE_LIMIT_DB = int(os.getenv("REDIS_RATE_LIMIT_DB", 0))
  
 _redis_parsed = urllib.parse.urlparse(REDIS_URL)
 RATE_LIMIT_REDIS = {
     "HOST": _redis_parsed.hostname or "localhost",
     "PORT": _redis_parsed.port or 6379,
     "PASSWORD": _redis_parsed.password or None,
-    "DB": 0,
+    "DB": REDIS_RATE_LIMIT_DB,
     # How long (seconds) to wait when connecting to Redis.
     # Keep this low so a Redis outage doesn't stall your requests.
     "SOCKET_CONNECT_TIMEOUT": 1,
@@ -241,10 +248,9 @@ RATE_LIMIT_TRUSTED_PROXIES = {
 CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.redis.RedisCache',
-        'LOCATION': f'{REDIS_URL}/0',
+        'LOCATION': f'{REDIS_URL}/{REDIS_CACHE_DB}',
         'TIMEOUT': 300,
         'OPTIONS': {
-            'db': 1,
             'socket_connect_timeout': 1,
             'socket_timeout': 1,
             'retry_on_timeout': True,
@@ -269,8 +275,8 @@ CELERY_REDIS_BACKEND_USE_SSL = {
     'ssl_cert_reqs': ssl.CERT_REQUIRED  # or ssl.CERT_NONE for testing
 }
  
-CELERY_BROKER_URL         = f"{REDIS_URL}/0"
-CELERY_RESULT_BACKEND     = f"{REDIS_URL}/0"
+CELERY_BROKER_URL         = f"{REDIS_URL}/{REDIS_BROKER_DB}"
+CELERY_RESULT_BACKEND     = f"{REDIS_URL}/{REDIS_BROKER_DB}"
 # CELERY_WORKER_POOL        = "solo"
 if platform.system() == "Windows":
     CELERY_WORKER_POOL = "solo"
@@ -350,7 +356,7 @@ CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [f"{REDIS_URL}/0"],
+            "hosts": [f"{REDIS_URL}/{REDIS_BROKER_DB}"],
             "capacity": 1500,
             "expiry": 10,
         },

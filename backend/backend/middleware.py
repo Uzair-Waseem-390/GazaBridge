@@ -29,7 +29,7 @@ class SlidingWindowCounter:
     def __init__(self, redis_client, limit: int, window: int):
         """
         Args:
-            redis_client: A raw redis.Redis instance pointing to DB 2.
+            redis_client: A raw redis.Redis instance pointing at settings.RATE_LIMIT_REDIS['DB'].
             limit:        Maximum requests allowed in the sliding window.
             window:       Window size in seconds.
         """

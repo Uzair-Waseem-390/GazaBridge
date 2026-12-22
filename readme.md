@@ -36,7 +36,7 @@ Backend apps: `users`, `auth_app`, `forget_password`, `posts`, `courses`, `live_
 Design points:
 
 - **Redis-backed auth.** Access tokens last 15 minutes and refresh tokens 7 days. Refresh tokens are one-time use and tracked in Redis by their `jti`. On logout the access token is blacklisted, and every request checks that blacklist. If Redis is unreachable the check fails closed, so the request is rejected rather than allowed.
-- **Custom rate limiting.** `GlobalRateLimitMiddleware` applies a sliding-window limit in Redis: 100 requests per minute per authenticated user and 20 per minute per anonymous IP. It returns `429` when exceeded and only trusts `X-Forwarded-For` from proxies listed in `RATE_LIMIT_TRUSTED_PROXIES`, so clients cannot spoof their IP.
+- **Custom rate limiting.** `GlobalRateLimitMiddleware` (implemented in `backend/middleware.py`; it is commented out in `MIDDLEWARE` by default and must be enabled after JWT authentication to apply per-user limits) applies a sliding-window limit in Redis: 100 requests per minute per authenticated user and 20 per minute per anonymous IP. It returns `429` when exceeded and only trusts `X-Forwarded-For` from proxies listed in `RATE_LIMIT_TRUSTED_PROXIES`, so clients cannot spoof their IP.
 - **Background email.** Verification, password-reset and notification emails run as Celery tasks (`users.tasks.send_verification_email`, the reset-email task in `forget_password`, and `notifications.tasks.send_notification_email`), so API responses do not wait on SMTP.
 - **Real-time layer.** `ChatConsumer` (direct messages) and `GroupChatConsumer` (groups) run on Channels with a Redis channel layer. WebSockets are authenticated with the same JWT.
 - **Layered code.** Each app separates selectors (reads) from services (writes), with thin views. Responses are cached and paginated.
@@ -110,6 +110,8 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/auth/google/callback
 ```
 
 Generate a secret key with `python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"`. For Gmail, create an app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords). For Google sign-in, add the redirect URI above in the Google Cloud console.
+
+**Redis layout.** Workloads are separated by key prefix: `django_cache:*` (API cache), `auth:*` (refresh-token store and access-token blacklist) and `rl:*` (rate-limit counters). Celery and the Channels layer share the broker database. Each group has its own optional DB index, `REDIS_BROKER_DB`, `REDIS_CACHE_DB` and `REDIS_RATE_LIMIT_DB`. They all default to `0` so managed Redis plans limited to one database keep working. On a local Redis you can split them, for example `0`, `1` and `2`.
 
 **Redis.** Start it before the server and the worker, and check it with `redis-cli ping` (expect `PONG`):
 
